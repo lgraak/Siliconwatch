@@ -49,16 +49,29 @@ for stage in ("preflight", "launch", "restored"):
         sys.exit(2)
 '''
 
-DRIVER = '''
+LAUNCHER_INVOKED = "fixture driver invoking snapshot launcher"
+
+DRIVER = f'''
 import sys
 sys.path.insert(0, "/review-code")
 import launch
 from pathlib import Path
 root = Path("/inputs")
-sys.exit(launch.in_snapshot((root / "checkout" / launch.ROLE).read_bytes(), (root / "observer").read_bytes(),
-                            "/usr/bin/false", "0" * 40, source=root / "checkout",
-                            packet=(root / "packet").read_bytes()))
+role = (root / "checkout" / launch.ROLE).read_bytes()
+observer = (root / "observer").read_bytes()
+packet = (root / "packet").read_bytes()
+print({LAUNCHER_INVOKED!r}, file=sys.stderr, flush=True)
+sys.exit(launch.in_snapshot(role, observer, "/usr/bin/false", "0" * 40,
+                            source=root / "checkout", packet=packet))
 '''
+
+
+def fixture_failure(stderr):
+    lines = stderr.splitlines()
+    if LAUNCHER_INVOKED in lines:
+        lines.remove(LAUNCHER_INVOKED)
+        return "snapshot launcher failed after invocation", "\n".join(lines).strip()
+    return "outer fixture failed before launcher invocation", stderr.strip()
 
 
 def isolated_host(root):
@@ -166,6 +179,13 @@ class SnapshotTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 session.review_target(packet.rstrip(), "/usr/bin/false")
 
+    def test_fixture_failure_reports_whether_launcher_was_invoked(self):
+        error = "bwrap: unable to create namespace"
+        self.assertEqual(fixture_failure(error),
+                         ("outer fixture failed before launcher invocation", error))
+        self.assertEqual(fixture_failure(f"{LAUNCHER_INVOKED}\n{error}"),
+                         ("snapshot launcher failed after invocation", error))
+
     def test_concurrent_edit_uses_pinned_mounts(self):
         required = os.environ.get("SILICONWATCH_REQUIRE_REVIEW_SNAPSHOT") == "1"
         with tempfile.TemporaryDirectory() as directory:
@@ -209,14 +229,17 @@ class SnapshotTests(unittest.TestCase):
                 except FileNotFoundError as exc:
                     self.assertEqual(exc.filename, "/usr/bin/bwrap")
                     self.assertFalse(Path(exc.filename).exists())
+                    stage = "outer fixture could not start; launcher was never invoked"
                 else:
                     self.assertNotEqual(failed.returncode, 0)
                     self.assertEqual(failed.stdout, "")
-                    self.assertIn(limitation, failed.stderr,
-                                  "fixture launcher failed for a different reason than the prerequisite probe")
+                    stage, diagnostic = fixture_failure(failed.stderr)
+                    self.assertIn(limitation, diagnostic,
+                                  f"{stage} for a different reason than the prerequisite probe")
+                reason = f"{stage}: Bubblewrap user namespace/overlay unavailable: {limitation}"
                 if required:
-                    self.fail(limitation)
-                self.skipTest("verified launch failure; Bubblewrap user namespace/overlay unavailable: " + limitation)
+                    self.fail(reason)
+                self.skipTest(reason)
 
             with subprocess.Popen(driver,
                                   env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
