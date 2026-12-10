@@ -189,7 +189,7 @@ export component SettingsWindow inherits Window {
                             SpinBox { value <=> root.stale-after-ms; minimum: 100; maximum: 600000; enabled: !root.busy; accessible-label: "Stale threshold in milliseconds"; }
                             Text { text: (root.stale-after-ms / 1000.0) + " s"; color: Colors.secondary(root.theme-index); }
                         }
-                        Text { text: "Save the requested timings, then restart the daemon with the saved launch command."; color: Colors.secondary(root.theme-index); wrap: word-wrap; }
+                        Text { text: "For the installed service, set these timings in a systemd user drop-in and restart siliconwatch.service. The launch command below is for source development."; color: Colors.secondary(root.theme-index); wrap: word-wrap; }
                         Text { text: root.effective-monitoring; color: Colors.text(root.theme-index); wrap: word-wrap; }
                         TextEdit { text: root.monitoring-command; read-only: true; min-height: 58px; accessible-label: "Saved daemon launch command. Select and copy."; }
                         HorizontalLayout {

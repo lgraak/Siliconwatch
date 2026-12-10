@@ -1,0 +1,97 @@
+#!/bin/sh
+# Native package transaction hooks. Service commands always target user managers.
+set -u
+unit=siliconwatch.service
+activation_status=0
+case "${1:-}" in
+    migrate-timing)
+        # Save one-time fallback values. Explicit unit environment settings
+        # take precedence regardless of where the manager loads the override.
+        [ "$(id -u)" != 0 ] || exit 2
+        directory=$HOME/.config/siliconwatch
+        destination=$directory/service-migrated.env
+        [ ! -e "$destination" ] && [ ! -L "$destination" ] || exit 0
+        manager_environment=$(systemctl --user --output=json show-environment 2>/dev/null) ||
+            manager_environment=null
+        timing=$(printf '%s\n' "$manager_environment" |
+            /usr/bin/siliconwatch-gui --legacy-service-timing) || exit 1
+        [ -n "$timing" ] || exit 0
+        umask 077
+        mkdir -p "$directory" || exit 1
+        temporary=$(mktemp "$directory/.legacy-timing.XXXXXX") || exit 1
+        trap 'rm -f -- "$temporary"' EXIT
+        printf '%s\n' "$timing" > "$temporary" &&
+            ln -T -- "$temporary" "$destination"
+        exit $?
+        ;;
+    install|legacy-upgrade|upgrade|remove) ;;
+    *) exit 2 ;;
+esac
+
+user_manager() {
+    account=$1
+    shift
+    runtime=$(loginctl show-user "$account" --property=RuntimePath --value) || return
+    if [ -z "$runtime" ]; then
+        return 1
+    fi
+    runuser -u "$account" -- env XDG_RUNTIME_DIR="$runtime" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" "$@"
+}
+
+userctl() {
+    user=$1
+    shift
+    user_manager "$user" systemctl --user "$@"
+}
+
+activation_failed() {
+    printf 'SiliconWatch: %s could not start; inspect the user service journal.\n' "$unit" >&2
+    userctl "$SUDO_USER" status --no-pager "$unit" >&2 || :
+    activation_status=1
+}
+
+# Package transactions under sudo can enroll that user on first installation.
+# Other installation contexts have no reliable installation-account identity.
+if { [ "$1" = install ] || [ "$1" = legacy-upgrade ]; } &&
+    [ -n "${SUDO_USER:-}" ] && [ -n "${SUDO_UID:-}" ]; then
+    uid=$(id -u -- "$SUDO_USER" 2>/dev/null) || uid=0
+    if [ "$uid" != 0 ] && [ "$uid" = "$SUDO_UID" ]; then
+        if [ "$1" = legacy-upgrade ]; then
+            runtime=$(loginctl show-user "$SUDO_USER" --property=RuntimePath --value) || runtime=
+            runuser -u "$SUDO_USER" -- env XDG_RUNTIME_DIR="$runtime" \
+                DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
+                /usr/lib/siliconwatch/service-lifecycle migrate-timing ||
+                    printf '%s\n' "SiliconWatch: verify legacy monitoring timings in Settings and systemd." >&2
+        fi
+        if userctl "$SUDO_USER" daemon-reload; then
+            userctl "$SUDO_USER" enable --now "$unit" || activation_failed
+        elif userctl "$SUDO_USER" show --property=Version --value >/dev/null 2>&1; then
+            activation_failed
+        else
+            runuser -u "$SUDO_USER" -- env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS \
+                systemctl --user --root=/ enable "$unit" || activation_status=1
+        fi
+    fi
+fi
+
+# Avoid treating a build chroot or image with no active managers as an error.
+users=$(loginctl list-users --no-legend --no-pager 2>/dev/null) || exit "$activation_status"
+printf '%s\n' "$users" | while read -r uid account rest; do
+    case "$uid" in ''|0|*[!0-9]*) continue ;; esac
+    case "$1" in
+        install|legacy-upgrade) userctl "$account" daemon-reload ;;
+        upgrade)
+            userctl "$account" daemon-reload
+            userctl "$account" try-restart "$unit"
+            ;;
+        remove)
+            userctl "$account" stop "$unit"
+            if userctl "$account" is-enabled --quiet "$unit"; then
+                userctl "$account" disable "$unit"
+            fi
+            ;;
+    esac
+done
+
+exit "$activation_status"

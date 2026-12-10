@@ -39,10 +39,11 @@ def source_inputs(directory, version, commit):
 def installed(manifest, manager_paths, version, commit):
     docs = "/usr/share/doc/siliconwatch/"
     licenses = "/usr/share/licenses/siliconwatch/"
-    executables = {"/usr/bin/siliconwatch", "/usr/bin/siliconwatch-gui"}
-    fixed = executables | {"/usr/share/applications/siliconwatch.desktop", "/usr/share/pixmaps/siliconwatch.png",
+    executables = {"/usr/bin/siliconwatch", "/usr/bin/siliconwatch-gui", "/usr/lib/siliconwatch/service-lifecycle"}
+    fixed = executables | {"/usr/lib/systemd/user/siliconwatch.service","/usr/share/applications/siliconwatch.desktop", "/usr/share/pixmaps/siliconwatch.png",
                            *(docs + suffix for suffix in ("INSTALL.md", "GUI.md", "copyright", "SOURCE-PROVENANCE.json",
-                                                         "api/local-v1.md", "api/local-v1.schema.json"))}
+                                                         "api/local-v1.md", "api/local-v1.schema.json",
+                                                         "conky/README.md", "conky/conky.conf", "conky/read-cache.py"))}
     expected = {row["path"]: row for row in manifest}
     require(len(expected) == len(manifest) and fixed <= expected.keys(), "Missing or duplicate package payload")
     require(licenses + "SHA256SUMS" in expected, "Missing third-party notices")

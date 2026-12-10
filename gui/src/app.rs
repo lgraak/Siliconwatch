@@ -417,7 +417,13 @@ impl Application {
         if self.model.statistics.unavailable(s) {
             quality.push_str(" · statistics unavailable");
         }
-        let label = visible(s.label.as_deref().unwrap_or(&s.attribute));
+        let label = s.label.as_deref().unwrap_or(&s.attribute);
+        let label = if s.unit.as_deref() == Some("L/h") {
+            label.strip_suffix(" [dL/h]").unwrap_or(label)
+        } else {
+            label
+        };
+        let label = visible(label);
         let spoken = format!(
             "{label}; {quality}; Current {current}; Minimum {minimum}; Maximum {maximum}; Average {average}; {count} valid observations received"
         );

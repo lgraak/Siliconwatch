@@ -1,0 +1,29 @@
+post_install() {
+  /usr/lib/siliconwatch/service-lifecycle install || :
+}
+
+post_upgrade() {
+  case "$2" in
+    0.1.0alpha.1-1|0.1.0alpha.2-1) /usr/lib/siliconwatch/service-lifecycle legacy-upgrade || : ;;
+    *) /usr/lib/siliconwatch/service-lifecycle upgrade || : ;;
+  esac
+}
+
+pre_remove() {
+  /usr/lib/siliconwatch/service-lifecycle remove || :
+}
+
+post_remove() {
+  # The package helper has already been removed.
+  if command -v loginctl >/dev/null; then
+    loginctl list-users --no-legend --no-pager 2>/dev/null |
+      while read -r uid account rest; do
+        case "$uid" in ''|0|*[!0-9]*) continue ;; esac
+        runtime=$(loginctl show-user "$account" --property=RuntimePath --value) || continue
+        if [ -n "$runtime" ] && [ -S "$runtime/bus" ]; then
+          runuser -u "$account" -- env XDG_RUNTIME_DIR="$runtime" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" systemctl --user daemon-reload || :
+        fi
+      done
+  fi
+}

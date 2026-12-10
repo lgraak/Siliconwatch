@@ -2,12 +2,15 @@
 # The checked payload is assembled from the separately logged Rust 1.85 build.
 pkgname=siliconwatch
 pkgver="${SW_ARCH_VERSION:-0.1.0alpha.1}"
-pkgrel=1
-pkgdesc='Read-only Linux hardware monitoring with CLI, foreground daemon and native GUI'
+pkgrel=2
+pkgdesc='Read-only Linux hardware monitoring with CLI, systemd user service and native GUI'
 arch=('x86_64')
 url='https://siliconwatch.cgillett.com/'
 license=('GPL-3.0-only')
+install=siliconwatch.install
 depends=(
+  'systemd'
+  'util-linux'
   'glibc>=2.43'
   'libgcc'
   'fontconfig'

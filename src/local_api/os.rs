@@ -1,10 +1,10 @@
 //! Linux-only OS boundary. Peer and entropy operations never interpret client text.
 
-use std::fs::{self, DirBuilder, Metadata};
-use std::io;
-use std::os::fd::AsRawFd;
+use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
 
@@ -208,35 +208,191 @@ impl Identity {
     }
 }
 
+fn occupied(socket: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!(
+            "local API endpoint is occupied at {} (another daemon or an existing runtime directory)",
+            socket.display()
+        ),
+    )
+}
+
+fn connection_refused(socket: &Path, kind: libc::c_int) -> io::Result<bool> {
+    let bytes = socket.as_os_str().as_bytes();
+    // SAFETY: pathname Unix stream and datagram sockets use protocol zero.
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            kind | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            0,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fd is a new, owned socket descriptor.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: zero is valid for all fields of the C address struct.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (target, byte) in address.sun_path.iter_mut().zip(bytes) {
+        *target = *byte as libc::c_char;
+    }
+    let len = std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1;
+    // SAFETY: the initialized address and its terminating NUL fit within the struct.
+    let result = unsafe {
+        libc::connect(
+            fd.as_raw_fd(),
+            (&address as *const libc::sockaddr_un).cast(),
+            len as libc::socklen_t,
+        )
+    };
+    Ok(result < 0 && io::Error::last_os_error().kind() == io::ErrorKind::ConnectionRefused)
+}
+
+const OWNER_RECORD: &str = "api.owner";
+
+fn owner_record(metadata: &Metadata) -> String {
+    format!(
+        "siliconwatch-v1 {} {} {} {}\n",
+        metadata.dev(),
+        metadata.ino(),
+        metadata.ctime(),
+        metadata.ctime_nsec()
+    )
+}
+
+fn recover_endpoint(directory: &Path, socket: &Path, uid: u32) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(directory)?;
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o7777 != 0o700 {
+        return Err(occupied(socket));
+    }
+    let directory_identity = Identity::of(&metadata);
+    let mut entries = fs::read_dir(directory)?.peekable();
+    if entries.peek().is_none() {
+        // A crash can leave the directory empty before binding or after
+        // unlinking a legacy socket. rmdir refuses any concurrent addition.
+        directory_identity.check(directory)?;
+        return fs::remove_dir(directory);
+    }
+    for entry in entries {
+        let name = entry?.file_name();
+        if name != "api.sock" && name != OWNER_RECORD {
+            return Err(occupied(socket));
+        }
+    }
+    let metadata = fs::symlink_metadata(socket).map_err(|_| occupied(socket))?;
+    if !metadata.file_type().is_socket()
+        || metadata.uid() != uid
+        || metadata.mode() & 0o7777 != 0o600
+        || metadata.nlink() != 1
+    {
+        return Err(occupied(socket));
+    }
+    let owner = directory.join(OWNER_RECORD);
+    let expected = owner_record(&metadata);
+    let owner_identity = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&owner)
+    {
+        Ok(record) => {
+            let owner_metadata = record.metadata()?;
+            if !owner_metadata.is_file()
+                || owner_metadata.uid() != uid
+                || owner_metadata.mode() & 0o7777 != 0o600
+            {
+                return Err(occupied(socket));
+            }
+            let mut bytes = Vec::new();
+            record
+                .take(expected.len() as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes != expected.as_bytes() {
+                return Err(occupied(socket));
+            }
+            Some(Identity::of(&owner_metadata))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => return Err(occupied(socket)),
+    };
+    // A bound stream socket that has not started listening also refuses
+    // stream connections. The datagram probe finds the pathname binding
+    // across Linux network namespaces and reports EPROTOTYPE.
+    if !connection_refused(socket, libc::SOCK_STREAM)?
+        || !connection_refused(socket, libc::SOCK_DGRAM)?
+    {
+        return Err(occupied(socket));
+    }
+    directory_identity.check(directory)?;
+    if let Some(identity) = owner_identity {
+        identity.check(&owner)?;
+    } else if !matches!(fs::symlink_metadata(&owner), Err(error) if error.kind() == io::ErrorKind::NotFound)
+    {
+        return Err(occupied(socket));
+    }
+    Identity::of(&metadata).check(socket)?;
+    if owner_record(&fs::symlink_metadata(socket)?) != expected {
+        return Err(occupied(socket));
+    }
+    // A crash between unlinks must leave a socket that the next start can probe.
+    if owner_identity.is_some() {
+        fs::remove_file(owner)?;
+    }
+    fs::remove_file(socket)?;
+    directory_identity.check(directory)?;
+    fs::remove_dir(directory)
+}
+
 pub(super) struct Endpoint {
+    _runtime_lock: File,
     directory: PathBuf,
     directory_identity: Identity,
     socket: PathBuf,
     socket_identity: Option<Identity>,
+    owner_identity: Option<Identity>,
     armed: bool,
 }
 
 impl Endpoint {
-    pub(super) fn bind(root: &Path, uid: u32) -> io::Result<(UnixListener, Self)> {
+    pub(super) fn bind(
+        root: &Path,
+        uid: u32,
+        recover_stale: bool,
+    ) -> io::Result<(UnixListener, Self)> {
         let directory = root.join("siliconwatch");
         let socket = directory.join("api.sock");
         // Linux sockaddr_un has 108 bytes, including the terminating NUL.
-        if socket.as_os_str().as_bytes().len() >= 108 {
+        if socket.as_os_str().as_bytes().len() >= 108 || socket.as_os_str().as_bytes().contains(&0)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "local API socket path is too long",
             ));
         }
-        DirBuilder::new().mode(0o700).create(&directory).map_err(|error| {
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                io::Error::new(error.kind(), format!(
-                    "local API endpoint is occupied at {} (another daemon or an existing runtime directory)",
-                    socket.display()
-                ))
+        // Hold the runtime directory inode lock until the listener is closed and cleanup finishes.
+        let runtime_lock = File::open(root)?;
+        // SAFETY: flock takes a valid open descriptor and no pointers.
+        if unsafe { libc::flock(runtime_lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let error = io::Error::last_os_error();
+            return Err(if error.kind() == io::ErrorKind::WouldBlock {
+                occupied(&socket)
             } else {
                 error
+            });
+        }
+        Identity::of(&runtime_lock.metadata()?).check(root)?;
+        if let Err(error) = DirBuilder::new().mode(0o700).create(&directory) {
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error);
             }
-        })?;
+            if !recover_stale {
+                return Err(occupied(&socket));
+            }
+            recover_endpoint(&directory, &socket, uid)?;
+            DirBuilder::new().mode(0o700).create(&directory)?;
+        }
         let metadata = fs::symlink_metadata(&directory)?;
         if !metadata.is_dir() || metadata.uid() != uid {
             return Err(denied(
@@ -244,10 +400,12 @@ impl Endpoint {
             ));
         }
         let mut endpoint = Self {
+            _runtime_lock: runtime_lock,
             directory,
             directory_identity: Identity::of(&metadata),
             socket,
             socket_identity: None,
+            owner_identity: None,
             armed: true,
         };
         if metadata.mode() & 0o7777 != 0o700 {
@@ -265,9 +423,18 @@ impl Endpoint {
             .socket_identity
             .expect("socket identity recorded above")
             .check(&endpoint.socket)?;
-        if fs::symlink_metadata(&endpoint.socket)?.mode() & 0o7777 != 0o600 {
+        let metadata = fs::symlink_metadata(&endpoint.socket)?;
+        if metadata.mode() & 0o7777 != 0o600 {
             return Err(denied("local API socket was not created with mode 0600"));
         }
+        let mut record = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(endpoint.directory.join(OWNER_RECORD))?;
+        endpoint.owner_identity = Some(Identity::of(&record.metadata()?));
+        record.set_permissions(fs::Permissions::from_mode(0o600))?;
+        record.write_all(owner_record(&metadata).as_bytes())?;
         Ok((listener, endpoint))
     }
 
@@ -278,8 +445,18 @@ impl Endpoint {
         // Exactly one cleanup attempt: on uncertainty leave artifacts for review.
         self.armed = false;
         self.directory_identity.check(&self.directory)?;
+        let owner = self.directory.join(OWNER_RECORD);
+        if let Some(identity) = self.owner_identity {
+            identity.check(&owner)?;
+        }
         if let Some(identity) = self.socket_identity {
             identity.check(&self.socket)?;
+        }
+        // Keep the same recoverable intermediate state as stale cleanup.
+        if self.owner_identity.is_some() {
+            fs::remove_file(owner)?;
+        }
+        if self.socket_identity.is_some() {
             fs::remove_file(&self.socket)?;
         }
         self.directory_identity.check(&self.directory)?;

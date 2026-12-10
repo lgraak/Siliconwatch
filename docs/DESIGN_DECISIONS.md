@@ -24,6 +24,12 @@ Install the system-wide monitoring daemon to start at boot by default, with prom
 
 **Why:** Server and unattended desktop alarms need coverage without a GUI session.
 
+**Alpha login policy approved by Chris — 2026-12-10:** Native packages may
+start a systemd user service with the user's manager independently of the
+desktop clients. This policy retains the private, same-UID API approved in
+Decision 43 and keeps lingering opt-in. System-wide acquisition before user
+login remains the long-term objective in Decisions 1 and 26.
+
 ### 5. Local-first, remote-ready interfaces — Accepted
 
 **Initial direction — 2026-11-16:** Implement the local API first, using D-Bus as the initial direction, while keeping interfaces suitable for future authenticated remote access.
@@ -292,6 +298,21 @@ Require Developer Certificate of Origin (DCO) commit signoffs, checked in contri
 
 This approval does **not** authorize remote API access, multiuser/system-wide sharing, write operations, privileged execution or hardware controls. Same-UID programs and root are outside the isolation boundary. Decision 26 remains the future shared-service direction; its permissions, D-Bus, administrator configuration rights and disruptive-action authorization require separate review. See the [approved implementation proposal](milestones/009-local-readonly-api-proposal.md) and [implementation report](milestones/009-local-readonly-api.md). Policy approval authorizes local implementation and verification, not production readiness or milestone acceptance.
 
+**Milestone 015 service recovery exception:** Chris's December 10 correction
+request authorizes automatic recovery of the confirmed abandoned legacy state
+for the installed service. Foreground startup requires an explicit
+`--recover-stale-socket` request to use the same checks. Under the runtime
+directory lock, every socket recovery requires an owned mode-0600 socket
+with a single filesystem link and `ECONNREFUSED` from both stream and
+datagram probes. The datagram probe detects a bound stream socket before it
+starts listening, including across network namespaces. Before unlinking,
+the daemon rechecks the directory, ownership record and socket. A present
+record must be private and match the socket's device, inode and change time.
+A private legacy directory with no record must contain only the socket.
+An empty owned mode-0700 directory can also be recovered after interrupted
+startup or cleanup. Unrecognized endpoints and incomplete ownership records
+require inspection.
+
 #### Prototype 005 completion authorization — 2026-11-16
 
 At Chris's request, this entry records a separate, limited development-execution authorization. **Decision 43's local API permissions policy remains Pending; no permission option is approved by this entry.**
@@ -349,6 +370,7 @@ These questions identify wording tensions and implementation details left open b
 | 2026-11-16 | Added Chris's bounded Prototype 005 completion authorization under Decision 43, preserving its local API permissions question, numbering and history; documented separate evidence and non-retroactive bracketing. | Execution authorized within stated bounds; Prototype 005 acceptance Pending; local API permissions Pending |
 | 2026-11-16 | Recorded Chris's subsequent formal Prototype 005 technical acceptance with documented limitations and a separate publication-readiness review; retained all earlier authorization history. | Prototype 005 Accepted; publication not authorized; local API permissions Pending |
 | 2026-11-17 | Recorded Chris's Prototype 009 implementation authorization: Alpha 1 pathname Unix socket/versioned JSON replaces the initial D-Bus direction; current-user, peer-verified read-only access is approved. Prior decision and Prototype 005 history retained. | Decisions 5/43 updated for the narrow Alpha 1 policy; broader permissions Pending; local implementation/testing only |
+| 2026-12-10 | Chris approved login-scoped systemd user service startup for the current Alpha under the existing same-UID API policy. | Alpha exception recorded under Decision 1. |
 
 ## Next steps
 

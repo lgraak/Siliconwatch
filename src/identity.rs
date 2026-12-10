@@ -62,9 +62,13 @@ impl SourceIdentity {
         }
     }
 
-    pub(crate) fn for_channel(&self, attribute: &str) -> Self {
+    pub(crate) fn for_channel(
+        &self,
+        attribute: &str,
+        driver_semantics: Option<&'static str>,
+    ) -> Self {
         let mut identity = self.clone();
-        let semantics = channel_semantics(attribute);
+        let semantics = driver_semantics.or_else(|| channel_semantics(attribute));
         identity.evidence.channel = Some(attribute.to_owned());
         identity.evidence.measurement = semantics;
         if semantics.is_none() {

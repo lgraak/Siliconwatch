@@ -45,6 +45,15 @@ python3 -I /path/to/trusted/scripts/review/launch.py --repo /path/to/trusted "$c
 
 The launcher reads the role and verifier from Git objects. It seals those bytes, the review packet, a minimal Codex configuration and the empty MCP allowlist before mounting private copies. Both preflight and the complete Codex session use the same read-only discovery roots. The preflight requires Codex to report a harmless configured server disabled by that policy. The Codex client uses its normal file login read-only or an existing `CODEX_API_KEY`. Model shell commands can read the frozen project and source checkout under a restricted filesystem profile. A pre-inference check verifies that a private control file and session state are inaccessible to the shell. Codex keeps transient session data in private memory-backed storage. The receipt includes the child's report, the packet digest confirmed by that child, and the control, configuration and instruction identifiers.
 
+For a committed proposal, inspect a blob at the full reviewed head SHA with
+`git -C /mnt/source cat-file blob "<full-head-sha>:src/daemon.rs"`. For a worktree
+proposal, inspect the diff bytes in the sealed review packet. When full context
+is needed, read a host-backed file once, verify the retained bytes against the
+expected blob ID from the full-index patch or unchanged base tree, and inspect
+that same retained buffer. A read-only mount prevents reviewer writes. Ordinary
+checkout paths and the Git object store are host-backed and can change during
+review. The packet and mounted reviewer control copies are sealed.
+
 The trusted boundary includes the launcher checkout and object store, installed executables, the Linux kernel, and the account or machine administrator. Run on a standalone or compatibly managed machine. An existing system requirements file must already enforce an empty MCP allowlist. The launcher preserves it and fails when it cannot verify that policy. Administer a change to higher-priority organization policy separately from an active review. New Codex versions must provide the required native evidence. For every change to the launcher, role or verification, record a passing live mount regression for the exact proposed head before recommending merge. If hosted CI skips the mount case, a supported Linux review host must run `SILICONWATCH_REQUIRE_REVIEW_SNAPSHOT=1 python3 -B -m unittest discover -s scripts/review -v`. Record the head SHA, result and log in the PR handoff. A skip or missing qualification leaves the gate open.
 
 ## Required milestone handoff

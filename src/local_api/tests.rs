@@ -51,7 +51,7 @@ fn receive(stream: &UnixStream) -> serde_json::Value {
 #[test]
 fn socket_and_directory_are_private_and_drop_cleans_only_owned_paths() {
     let fixture = Fixture::new();
-    let prepared = Prepared::new(&fixture.0).unwrap();
+    let prepared = Prepared::new(&fixture.0, false).unwrap();
     let uid = os::current_user().unwrap();
     for (path, mode) in [
         (fixture.0.join("siliconwatch"), 0o700),
@@ -101,12 +101,12 @@ fn preexisting_namespace_is_never_replaced_or_chmodded() {
     let fixture = Fixture::new();
     let child = fixture.0.join("siliconwatch");
     fs::write(&child, b"preserve existing file").unwrap();
-    assert!(Prepared::new(&fixture.0).is_err());
+    assert!(Prepared::new(&fixture.0, false).is_err());
     assert_eq!(fs::read(&child).unwrap(), b"preserve existing file");
     fs::remove_file(&child).unwrap();
     fs::DirBuilder::new().mode(0o700).create(&child).unwrap();
     fs::write(child.join("evidence"), b"preserve stale directory").unwrap();
-    assert!(Prepared::new(&fixture.0).is_err());
+    assert!(Prepared::new(&fixture.0, false).is_err());
     assert_eq!(
         fs::read(child.join("evidence")).unwrap(),
         b"preserve stale directory"
@@ -116,9 +116,9 @@ fn preexisting_namespace_is_never_replaced_or_chmodded() {
 #[test]
 fn second_listener_is_rejected_without_disrupting_first() {
     let fixture = Fixture::new();
-    let first = Prepared::new(&fixture.0).unwrap();
+    let first = Prepared::new(&fixture.0, false).unwrap();
     let before = fs::symlink_metadata(fixture.socket()).unwrap();
-    assert!(Prepared::new(&fixture.0).is_err());
+    assert!(Prepared::new(&fixture.0, false).is_err());
     let after = fs::symlink_metadata(fixture.socket()).unwrap();
     assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
     UnixStream::connect(fixture.socket()).unwrap();
@@ -129,7 +129,7 @@ fn second_listener_is_rejected_without_disrupting_first() {
 #[test]
 fn replacement_socket_is_left_untouched_and_cleanup_failure_is_reported() {
     let fixture = Fixture::new();
-    let mut prepared = Prepared::new(&fixture.0).unwrap();
+    let mut prepared = Prepared::new(&fixture.0, false).unwrap();
     fs::remove_file(fixture.socket()).unwrap();
     fs::write(fixture.socket(), b"replacement").unwrap();
     prepared.listener.take();
@@ -141,7 +141,7 @@ fn replacement_socket_is_left_untouched_and_cleanup_failure_is_reported() {
 #[test]
 fn replaced_directory_is_not_traversed_during_cleanup() {
     let fixture = Fixture::new();
-    let prepared = Prepared::new(&fixture.0).unwrap();
+    let prepared = Prepared::new(&fixture.0, false).unwrap();
     let child = fixture.0.join("siliconwatch");
     let moved = fixture.0.join("original");
     fs::rename(&child, &moved).unwrap();
@@ -158,7 +158,7 @@ fn overlong_socket_path_fails_without_creating_endpoint() {
     let root = fixture.0.join("long".repeat(25));
     fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
     assert_eq!(
-        Prepared::new(&root).err().unwrap().kind(),
+        Prepared::new(&root, false).err().unwrap().kind(),
         io::ErrorKind::InvalidInput
     );
     assert!(!root.join("siliconwatch").exists());
@@ -294,6 +294,19 @@ fn silent_and_slow_clients_expire_without_growing_buffers() {
         Err(ReadFailure::Protocol(ApiError::RequestTimeout))
     );
     let (server, client) = UnixStream::pair().unwrap();
+    use std::os::fd::AsRawFd as _;
+    let send_buffer: libc::c_int = 4096;
+    // SAFETY: a live socket and a correctly sized integer option.
+    let configured = unsafe {
+        libc::setsockopt(
+            server.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&send_buffer as *const libc::c_int).cast(),
+            std::mem::size_of_val(&send_buffer) as libc::socklen_t,
+        )
+    };
+    assert_eq!(configured, 0, "{}", io::Error::last_os_error());
     let bytes = vec![b'x'; wire::RESPONSE_BYTES];
     let deadline = Instant::now() + Duration::from_millis(20);
     assert_eq!(
@@ -351,7 +364,7 @@ fn active_socket_is_cancelled_even_when_registration_mutex_is_poisoned() {
 #[test]
 fn serial_service_handles_info_errors_and_snapshot_without_a_second_worker() {
     let fixture = Fixture::new();
-    let prepared = Prepared::new(&fixture.0).unwrap();
+    let prepared = Prepared::new(&fixture.0, false).unwrap();
     let stop = Arc::new(Stop::new());
     let worker_stop = Arc::clone(&stop);
     let (calls_tx, calls_rx) = mpsc::channel();
@@ -398,7 +411,7 @@ fn serial_service_handles_info_errors_and_snapshot_without_a_second_worker() {
 #[test]
 fn service_failure_returns_fatal_after_cleanup_and_disconnected_clients_do_not() {
     let fixture = Fixture::new();
-    let prepared = Prepared::new(&fixture.0).unwrap();
+    let prepared = Prepared::new(&fixture.0, false).unwrap();
     let stop = Arc::new(Stop::new());
     let worker_stop = Arc::clone(&stop);
     let worker =

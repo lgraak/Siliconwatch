@@ -122,7 +122,11 @@ pub fn scan(root: &Path) -> io::Result<Snapshot> {
                 &mut snapshot.warnings,
                 |path| fs::read_to_string(path),
             );
-            sensor.identity = device_identity.for_channel(&sensor.attribute);
+            sensor.identity = device_identity.for_channel(
+                &sensor.attribute,
+                aquacomputer_measurement(&device, &sensor.attribute)
+                    .map(|(_, _, semantics)| semantics),
+            );
             snapshot.sensors.push(sensor);
         }
     }
@@ -131,6 +135,30 @@ pub fn scan(root: &Path) -> io::Result<Snapshot> {
         .warnings
         .sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.message.cmp(&b.message)));
     Ok(snapshot)
+}
+
+// The Aquacomputer HID driver also uses fan inputs for several non-RPM channels.
+fn aquacomputer_measurement(
+    hwmon_name: &str,
+    attribute: &str,
+) -> Option<(f64, &'static str, &'static str)> {
+    const FLOW: (f64, &str, &str) = (10.0, "L/h", "coolant_flow_input_decilitre_per_hour");
+    match (hwmon_name, attribute) {
+        ("highflownext" | "highflow", "fan1_input")
+        | ("quadro", "fan5_input")
+        | ("octo", "fan9_input")
+        | ("aquaero", "fan5_input" | "fan6_input")
+        | ("leakshield", "fan3_input") => Some(FLOW),
+        ("highflownext", "fan2_input") => Some((100.0, "%", "water_quality_input_centipercent")),
+        ("highflownext", "fan3_input") => {
+            Some((1.0, "nS/cm", "conductivity_input_nanosiemens_per_cm"))
+        }
+        ("leakshield", "fan1_input") => Some((1.0, "µbar", "pressure_input_microbar")),
+        ("leakshield", "fan4_input" | "fan5_input") => {
+            Some((1.0, "mL", "reservoir_volume_input_millilitre"))
+        }
+        _ => None,
+    }
 }
 
 fn read_sensor(
@@ -146,7 +174,10 @@ fn read_sensor(
         .to_string_lossy()
         .into_owned();
     let channel = attribute.strip_suffix("_input").unwrap_or(&attribute);
-    let conversion = if numbered(channel, "temp") {
+    let driver_measurement = aquacomputer_measurement(device, &attribute);
+    let conversion = if let Some((divisor, unit, _)) = driver_measurement {
+        Some((divisor, unit))
+    } else if numbered(channel, "temp") {
         Some((1000.0, "°C"))
     } else if numbered(channel, "fan") {
         Some((1.0, "RPM"))

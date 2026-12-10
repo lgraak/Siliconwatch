@@ -3,7 +3,7 @@
 # Binaries must be the fresh, hash-verified Fedora 44 Rust 1.85 build.
 # Default inputs preserve the original standalone Alpha 1 recipe.
 %{!?sw_version:%global sw_version 0.1.0}
-%{!?sw_release:%global sw_release 0.1.alpha.1}
+%{!?sw_release:%global sw_release 0.2.alpha.2}
 %global debug_package %{nil}
 # Keep the user's workstation identity out of distributable RPM metadata.
 %global _buildhost siliconwatch-fedora44
@@ -26,6 +26,8 @@ BuildArch:      x86_64
 BuildRequires:  desktop-file-utils
 # ELF-generated dependencies remain enabled. These explicit requirements cover
 # dynamically loaded windowing, keyboard, font and OpenGL interfaces.
+Requires:       systemd
+Requires:       util-linux
 Requires:       fontconfig
 Requires:       libxkbcommon
 Requires:       libxkbcommon-x11
@@ -43,9 +45,8 @@ Recommends:     dejavu-sans-fonts
 
 %description
 SiliconWatch is an experimental Rust-based Linux hardware-monitoring
-application with a native Slint GUI, CLI, foreground daemon and an opt-in
+application with a native Slint GUI, CLI, systemd user service and a
 current-user read-only local API. Available readings depend on Linux drivers.
-Installation does not start a daemon, install a service or change hardware.
 
 %prep
 %setup -q -c -T
@@ -67,7 +68,26 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/siliconwatch.desktop
 %attr(0755,root,root) %{_bindir}/siliconwatch-gui
 %attr(0644,root,root) %{_datadir}/applications/siliconwatch.desktop
 %attr(0644,root,root) %{_datadir}/pixmaps/siliconwatch.png
+%attr(0644,root,root) /usr/lib/systemd/user/siliconwatch.service
+%attr(0755,root,root) /usr/lib/siliconwatch/service-lifecycle
 %doc %{_datadir}/doc/siliconwatch/
 %license %{_datadir}/licenses/siliconwatch/
 
-# No %pre, %post, service, user-creation, module or hardware-control scriptlets.
+%post
+if [ "$1" -eq 1 ]; then
+    /usr/lib/siliconwatch/service-lifecycle install || :
+else
+    /usr/lib/siliconwatch/service-lifecycle upgrade || :
+fi
+
+%triggerun -- siliconwatch < 0.1.0-0.2.alpha.2
+# This runs for the foreground-only package being removed during an upgrade.
+# The first-install scriptlet already handles fresh installations.
+if [ "$1" -gt 0 ] && [ "$2" -gt 0 ]; then
+    /usr/lib/siliconwatch/service-lifecycle legacy-upgrade || :
+fi
+
+%preun
+if [ "$1" -eq 0 ]; then
+    /usr/lib/siliconwatch/service-lifecycle remove || :
+fi

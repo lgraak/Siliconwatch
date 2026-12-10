@@ -30,46 +30,92 @@ file=siliconwatch-0.1.0-alpha.2-linux-amd64.deb
 awk -v name="$file" '$2 == name' SHA256SUMS | sha256sum --strict --check -
 ```
 
-Before upgrading, close the GUI, back up your configuration, and stop the foreground daemon. The updated GUI reads older profiles with defaults. Alpha 1 rejects profiles saved by the new version with a `[monitoring]` table. Restore your pre-upgrade profile before launching Alpha 1 after a downgrade. See the installed `GUI.md` for backup and import instructions.
+Back up your configuration before upgrading. If upgrading an older release
+that used a foreground daemon, stop that old process before switching to the
+service. Alpha 1 cannot read GUI profiles containing a `[monitoring]` table.
 
-Installation provides `/usr/bin/siliconwatch`, `/usr/bin/siliconwatch-gui`, a
-desktop entry and the approved project icon. The first executable implements
-both the CLI and foreground daemon. No service, autostart entry, driver setup,
-socket permission changes or privileged background process is installed.
+The packages install `siliconwatch.service` into the systemd user unit search
+path alongside the CLI, GUI, desktop entry and icon. On a fresh install through
+sudo, the package enables the user unit for the installing account and starts
+it if that account has a reachable user manager. Subsequent starts of that
+user manager load it through `default.target`. An image build, root-only
+installation, or upgrade from a version without a user unit can enroll the
+intended user by running this once as that user.
 
-## Start and connect
+```sh
+systemctl --user enable --now siliconwatch.service
+```
 
-Use your ordinary logged-in desktop account, without sudo. In a terminal:
+Upgrades reload active user managers and try to restart a running service.
+They preserve a stopped service, an explicit disable, and per-user drop-ins.
+Upgrades from the published foreground-only Alphas enroll the sudo installing
+account. If that account has a valid saved GUI profile with custom daemon
+timings, the upgrade saves them in `~/.config/siliconwatch/service-migrated.env`
+as persistent service defaults. Explicit timing overrides still take precedence.
+The upgrade reads the login manager's `XDG_CONFIG_HOME` when available.
+If the user manager is offline and the next login uses a custom
+`XDG_CONFIG_HOME`, export that value before installing and preserve it through
+sudo with `--preserve-env=XDG_CONFIG_HOME`. The offline enrollment and profile
+migration use that location. They otherwise use the standard home directories.
+For a GUI-only custom location or
+timings supplied only as terminal arguments, use the saved profile or last
+command as a reference and create the drop-in below.
+Stop any running foreground daemon from its original terminal before upgrading.
+The service runs without a terminal and continues collecting while the GUI,
+tray, and other telemetry clients are closed. Launch SiliconWatch from the
+desktop menu. An unavailable service is shown as disconnected and the client
+retries automatically.
+
+An online installation waits for the daemon to establish the local API.
+If startup fails, the package manager prints the service diagnostic so you
+can inspect the user service journal and correct the startup problem.
+
+## Manage monitoring
+
+```sh
+systemctl --user status siliconwatch.service
+systemctl --user restart siliconwatch.service
+systemctl --user stop siliconwatch.service
+systemctl --user start siliconwatch.service
+journalctl --user -u siliconwatch.service -b
+```
+
+Use `systemctl --user disable --now siliconwatch.service` to stop monitoring
+and opt out of login startup. A normal user manager follows the system's login
+and logout policy. To explicitly allow your user manager to run before login
+and after logout, use `loginctl enable-linger "$USER"` if permitted by system
+policy. Reverse it with `loginctl disable-linger "$USER"`. The package does
+not change lingering.
+
+To change service timings, run `systemctl --user edit siliconwatch.service`
+and save a drop-in such as the one below. Restart the service and check
+**Settings → Monitoring** for the effective values.
+
+```ini
+[Service]
+Environment=SILICONWATCH_INTERVAL_MS=1234 SILICONWATCH_STALE_AFTER_MS=4321
+```
+
+The owner-only endpoint is `$XDG_RUNTIME_DIR/siliconwatch/api.sock`. A
+service crash triggers a delayed systemd restart. The daemon checks an
+abandoned endpoint before recovering it and refuses to take over a listening
+or unrecognized endpoint. Legacy foreground releases can leave an abandoned
+private socket without an ownership record. The service checks for a live
+binding before recovering it. Persistent failures are limited to four starts
+within two minutes, with five seconds between retries. Use journald to diagnose
+startup errors. After correcting the cause, run
+`systemctl --user reset-failed siliconwatch.service` and start the unit. Do not run
+the GUI or the daemon as root or relax socket permissions. The read-only API
+and optional [Conky example](../../integrations/conky/README.md) are bundled
+under `api/` and `conky/` beside this guide.
 
 ```sh
 siliconwatch sensors
 siliconwatch sensors --json
-siliconwatch daemon --interval-ms 1000 --stale-after-ms 3000 --local-api
 ```
 
-Leave that terminal open. In a second terminal, or from the application menu:
-
-```sh
-siliconwatch-gui
-```
-
-The daemon uses the login session's current-user, mode-0700 `XDG_RUNTIME_DIR`.
-Its endpoint is `$XDG_RUNTIME_DIR/siliconwatch/api.sock`. The GUI checks the
-endpoint and peer identity. Do not run either application as root, loosen the
-runtime directory permissions or change socket ownership to fix a connection.
-If the daemon is absent, the GUI shows a disconnected state. Start the daemon
-manually, then choose **Reconnect**. Reconnect reads the daemon cache; it does
-not trigger a new hardware acquisition. The connection/observation status and
-Sensors table establish successful communication; stale or unavailable readings
-remain visibly distinct from current observations. The local API contract is
-installed beside this guide under `api/`.
-
-Close the GUI with its window close control or **Quit SiliconWatch**. This leaves
-the separate daemon running. Stop that foreground daemon with Ctrl-C in its
-terminal; normal shutdown removes its own socket and empty child directory.
-A crash may leave a stale endpoint. Inspect ownership and confirm the old
-process is gone before handling that specific endpoint; never recursively
-delete a runtime tree.
+These CLI commands perform a direct read. GUI and panel refreshes read the
+daemon cache.
 
 ## Sensors and settings
 
@@ -100,12 +146,15 @@ Preferences live at `$XDG_CONFIG_HOME/siliconwatch/config.toml`, or
 creates private preferences and retains a prior valid profile as
 `config.toml.bak`. Package installation and removal do not own these files.
 
-**Settings → Monitoring** shows both your requested daemon timings and the current daemon's effective timings. After applying a new request, stop the foreground daemon and restart it with the command displayed in Settings. The GUI’s saved API response timeout applies to its next requests.
+**Settings → Monitoring** shows both your requested daemon timings and the current daemon's effective timings. The GUI stores requested timings for reference. Use the systemd drop-in above to apply those values to the installed daemon. The GUI’s saved API response timeout applies to its next requests.
 
 ## Missing sensors or a failed GUI launch
 
-Available temperatures, voltages and fan RPM depend on Linux hwmon drivers and
-what they expose on that machine. The optional NVIDIA NVML provider can supply GPU temperature, utilization, memory, clocks, performance state and supported fan or power readings. A missing motherboard sensor is not evidence
+Linux hwmon devices can expose temperatures, voltages and fan or pump RPM.
+The Aqua Computer High Flow NEXT reports coolant flow in L/h, water quality
+in percent, conductivity in nS/cm and coolant temperature in °C. The first
+three channels use different measurement identities than the old RPM rows.
+Select the new IDs in any saved external panel configuration. The optional NVIDIA NVML provider can supply GPU temperature, utilization, memory, clocks, performance state and supported fan or power readings. A missing motherboard sensor is not evidence
 that the GUI needs elevated permissions. Review `siliconwatch sensors --json`
 and the GUI diagnostics. Follow the distribution's ordinary supported-driver
 documentation; do not force monitoring drivers, bypass ACPI protections, change
@@ -122,8 +171,16 @@ tested backends, software rendering and unexecuted desktop/accessibility checks.
 
 ## Remove
 
-First quit the GUI and stop any daemon you started manually. Removing files does
-not supervise an already-running process.
+Quit the GUI. To remove per-user login enrollment for this account and stop
+its service before uninstalling, run:
+
+```sh
+systemctl --user disable --now siliconwatch.service
+```
+
+The package removal hook stops active package services in reachable user
+managers. Stop any manually launched daemon separately. Configuration,
+including per-user drop-ins and GUI preferences, is retained.
 
 ```sh
 sudo apt remove siliconwatch       # Debian family

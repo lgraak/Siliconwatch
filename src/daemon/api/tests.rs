@@ -229,7 +229,7 @@ fn guarded_api_exit_wakes_real_signal_wait_in_isolated_process() {
             .unwrap();
         let endpoint = runtime.0.join("siliconwatch");
         let socket = endpoint.join("api.sock");
-        let prepared = local_api::Prepared::new(&runtime.0).unwrap();
+        let prepared = local_api::Prepared::new(&runtime.0, false).unwrap();
         let (owner, reader) = cache();
         let control = Arc::new(Control::new());
         let stop = Arc::new(local_api::Stop::new());

@@ -16,6 +16,7 @@ pub struct Options {
     interval: Duration,
     stale_after: Duration,
     local_api: bool,
+    recover_stale_socket: bool,
 }
 
 impl Options {
@@ -30,12 +31,18 @@ impl Options {
             interval: Duration::from_millis(interval_ms),
             stale_after: Duration::from_millis(stale_after_ms),
             local_api: false,
+            recover_stale_socket: false,
         })
     }
 
     /// Opt in to the current-user Linux API. It is disabled by default.
     pub fn with_local_api(mut self, enabled: bool) -> Self {
         self.local_api = enabled;
+        self
+    }
+
+    pub fn with_stale_socket_recovery(mut self, enabled: bool) -> Self {
+        self.recover_stale_socket = enabled;
         self
     }
 }

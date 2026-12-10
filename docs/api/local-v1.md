@@ -22,11 +22,26 @@ exception is root-owned mode-1777 `/tmp`, immediately followed by a private,
 current-user-owned mode-0700 directory. The complete socket pathname must be
 shorter than 108 bytes. No environment path is accepted without these checks.
 
-Startup creates a new `siliconwatch` child with mode 0700 and socket with mode
-0600. Any existing child, including an empty directory or stale socket, causes
-startup failure. There is no automatic stale unlink or takeover. Verify that no
-prior instance is running and inspect ownership before manually removing its
-known stale socket and empty directory; never recursively delete a runtime tree.
+Startup holds an exclusive advisory lock on the validated runtime root inode
+and creates the `siliconwatch` child with mode 0700 and socket with mode 0600.
+Foreground startup refuses preexisting namespaces by default. The installed
+systemd unit passes `--recover-stale-socket`. Under the startup lock, every
+socket recovery requires an owned mode-0600 socket with one filesystem link
+and `ECONNREFUSED` from both the nonblocking stream and datagram probes.
+The daemon rechecks directory, ownership-record and socket identity before
+unlinking. The datagram probe detects a bound stream socket before it starts
+listening. Linux resolves these pathname bindings by inode across network
+namespaces.
+
+For managed endpoints, a present `api.owner` file must be private and match
+the socket's device, inode and change time. For foreground-only releases
+without a record, the private directory must contain only the socket. Live
+endpoints, unexpected entries, invalid records and uncertain probes are
+left untouched.
+
+A private, empty `siliconwatch` directory can also be replaced under the
+runtime lock. This lets the service retry after an interruption before binding
+the new socket or immediately after unlinking the old markerless socket.
 
 Each accepted stream must pass Linux `SO_PEERCRED` UID equality before any request
 is parsed. A failed credential query or unauthorized UID is closed silently.
@@ -40,9 +55,11 @@ No TCP, abstract socket, D-Bus, remote access, multiuser sharing, authentication
 service, mutation, or hardware-control operation is exposed.
 
 On normal shutdown, inode/device/type/UID identities must match the process's
-created child and socket before cleanup. Only that socket and empty child are
-removed. Replacements or uncertain ownership are left untouched and reported as
-failure. A crash or SIGKILL may leave a stale endpoint. The root runtime directory
+created child, socket and ownership record before cleanup. Only those entries
+are removed. Replacements or uncertain ownership are left untouched and
+reported as failure. A crash or SIGKILL may leave a stale endpoint for the
+installed systemd service to recover. An unrecognized state after interrupted
+setup or cleanup requires operator inspection. The root runtime directory
 is never removed by the daemon. Same-UID/root replacement races are outside the
 security boundary; identity checks reduce accidental destructive cleanup.
 
@@ -171,7 +188,7 @@ Each sensor has all these fields:
 | `raw_text` | nullable string retained by acquisition, including invalid text; the existing scanner trims surrounding whitespace |
 | `raw_value` | nullable exact signed 64-bit JSON integer |
 | `value` | nullable finite JSON number, canonical conversion separate from raw data |
-| `unit` | nullable string; current supported units `°C`, `RPM`, `V`, `%`, `B`, `MHz`, `W`, `P-state` |
+| `unit` | nullable string; current supported units `°C`, `RPM`, `V`, `%`, `B`, `MHz`, `W`, `P-state`, `L/h`, `nS/cm`, `µbar`, `mL` |
 | `status` | `ok`, `unavailable`, `permission_denied`, `unsupported`, `invalid`, `error`, or `fault` |
 | `error` | nullable diagnostic string |
 
@@ -192,7 +209,18 @@ numeric reading. Clients that do not recognize a measurement/unit pair may
 display the row without a formatted numeric value.
 
 For hwmon, divide millidegrees and millivolts by 1000 to obtain °C and V.
-Hwmon fan speed is in RPM. NVML already reports degrees Celsius. The GUI can
+Hwmon fan speed is in RPM. Aqua Computer drivers also use fan attributes for
+the following measurements. The source label can include the driver's raw unit.
+
+| Measurement evidence | Canonical value and unit |
+| --- | --- |
+| `coolant_flow_input_decilitre_per_hour` | Raw divided by 10, `L/h` |
+| `water_quality_input_centipercent` | Raw divided by 100, `%` |
+| `conductivity_input_nanosiemens_per_cm` | Raw unchanged, `nS/cm` |
+| `pressure_input_microbar` | Raw unchanged, `µbar` |
+| `reservoir_volume_input_millilitre` | Raw unchanged, `mL` |
+
+NVML already reports degrees Celsius. The GUI can
 display Fahrenheit while retaining the original acquisition values. A large
 `raw_value` can exceed JavaScript Number precision: use a lossless JSON parser or
 retain `raw_text`; do not round-trip it through a binary64 integer. No calibration,

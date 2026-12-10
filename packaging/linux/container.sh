@@ -61,15 +61,17 @@ if [[ $mode == build ]]; then
     rustc -Vv
     as_user cargo build --workspace --locked --offline --release
     test "$(/work/target/release/siliconwatch --version)" = "siliconwatch $version"
-    python3 /release-tools/stage_payload.py --source "$PWD" --binary-dir /work/target/release --destination /work/payload --notices /inputs/licenses --provenance /inputs/SOURCE-PROVENANCE.json > "/out/payload-$format.json"
+    stage_flags=()
+    if [[ $distro == fedora ]]; then stage_flags+=(--fedora); fi
+    python3 /release-tools/stage_payload.py "${stage_flags[@]}" --source "$PWD" --binary-dir /work/target/release --destination /work/payload --notices /inputs/licenses --provenance /inputs/SOURCE-PROVENANCE.json > "/out/payload-$format.json"
     case "$distro" in
         debian)
-            python3 /release-tools/build-deb.py /work/payload "/out/$artifact" --maintainer 'lgraak <aeons80@gmail.com>' --version "${version/-/\~}-1"
+            python3 /release-tools/build-deb.py /work/payload "/out/$artifact" --maintainer 'lgraak <aeons80@gmail.com>' --version "${version/-/\~}-2"
             ;;
         fedora)
             base=${version%%-*}
-            release=1
-            [[ $version == "$base" ]] || release="0.1.${version#*-}"
+            release=2
+            [[ $version == "$base" ]] || release="0.2.${version#*-}"
             install -d -o swbuild -g "$(id -gn swbuild)" /work/rpmbuild/SOURCES
             tar -C /work/payload -czf /work/rpmbuild/SOURCES/siliconwatch-fedora44-payload.tar.gz usr
             chown swbuild /work/rpmbuild
@@ -80,7 +82,7 @@ if [[ $mode == build ]]; then
             ;;
         arch)
             install -d -o swbuild -g "$(id -gn swbuild)" /work/arch
-            cp /release-tools/arch/PKGBUILD /work/arch/
+            cp /release-tools/arch/{PKGBUILD,siliconwatch.install} /work/arch/
             cd /work/arch
             payload_name="siliconwatch-$version-arch-payload.tar"
             tar -C /work -cf "$payload_name" payload
@@ -111,12 +113,14 @@ case "$distro" in
     debian|ubuntu)
         test "$(dpkg-deb -f "$package" Package)" = siliconwatch
         test "$(dpkg-deb -f "$package" Architecture)" = amd64
-        native_version="${version/-/\~}-1"
+        native_version="${version/-/\~}-2"
         test "$(dpkg-deb -f "$package" Version)" = "$native_version"
         dpkg --compare-versions '0.1.0~alpha.1-1' lt "$native_version"
-        [[ $version != *-* ]] || dpkg --compare-versions "$native_version" lt "${version%%-*}-1"
+        [[ $version != *-* ]] || dpkg --compare-versions "$native_version" lt "${version%%-*}-2"
         control=$(dpkg-deb --ctrl-tarfile "$package" | tar -tf -)
-        if grep -Ev '^(\./|\./(md5sums|control))$' <<<"$control"; then exit 1; fi
+        if grep -Ev '^(\./|\./(md5sums|control|postinst|prerm))$' <<<"$control"; then exit 1; fi
+        grep -Fx './postinst' <<<"$control" >/dev/null
+        grep -Fx './prerm' <<<"$control" >/dev/null
         dpkg-deb --info "$package"
         install_pkg() { install_tools "$1"; }
         remove_pkg() { apt-get remove -y siliconwatch; }
@@ -124,27 +128,39 @@ case "$distro" in
         ;;
     fedora)
         base=${version%%-*}
-        release=1
-        [[ $version == "$base" ]] || release="0.1.${version#*-}"
+        release=2
+        [[ $version == "$base" ]] || release="0.2.${version#*-}"
         native_version="$base-$release.fc44"
         test "$(rpm -qp --qf '%{NAME} %{ARCH} %{VERSION}-%{RELEASE}' "$package")" = "siliconwatch x86_64 $native_version"
         rpm_older() { [[ $(rpm --eval "%{lua: print(rpm.ver('$1') < rpm.ver('$2'))}") == true ]]; }
         rpm_older '0.1.0-0.1.alpha.1.fc44' "$native_version"
-        [[ $version != *-* ]] || rpm_older "$native_version" "$base-1.fc44"
-        test -z "$(rpm -qp --scripts --triggers "$package")"
+        [[ $version != *-* ]] || rpm_older "$native_version" "$base-2.fc44"
+        expected_trigger=$(cat <<'EOF'
+triggerun scriptlet (using /bin/sh) -- siliconwatch < 0.1.0-0.2.alpha.2
+if [ "$1" -gt 0 ] && [ "$2" -gt 0 ]; then
+    /usr/lib/siliconwatch/service-lifecycle legacy-upgrade || :
+fi
+EOF
+)
+        triggers=$(rpm -qp --triggers "$package")
+        test "$(sed '/^#/d' <<<"$triggers")" = "$expected_trigger"
+        scripts=$(rpm -qp --scripts "$package")
+        for action in install upgrade remove; do
+            grep -F "/usr/lib/siliconwatch/service-lifecycle $action" <<<"$scripts" >/dev/null
+        done
         rpm -qpR "$package"
         install_pkg() { install_tools "$1"; }
         remove_pkg() { dnf -y remove siliconwatch; }
         owner_files() { rpm -ql siliconwatch; }
         ;;
     arch)
-        native_version="${version/-/}-1"
+        native_version="${version/-/}-2"
         test "$(pacman -Qp "$package")" = "siliconwatch $native_version"
         [[ $(vercmp '0.1.0alpha.1-1' "$native_version") -lt 0 ]]
-        [[ $version != *-* || $(vercmp "$native_version" "${version%%-*}-1") -lt 0 ]]
+        [[ $version != *-* || $(vercmp "$native_version" "${version%%-*}-2") -lt 0 ]]
         bsdtar -xOf "$package" .PKGINFO | grep -Fx 'arch = x86_64' >/dev/null
         contents=$(bsdtar -tf "$package")
-        if grep -Fx '.INSTALL' <<<"$contents"; then exit 1; fi
+        grep -Fx '.INSTALL' <<<"$contents" >/dev/null
         pacman -Qip "$package"
         install_pkg() { pacman -U --noconfirm "$1"; }
         remove_pkg() { pacman -R --noconfirm siliconwatch; }
