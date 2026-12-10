@@ -150,7 +150,9 @@ The qualification branch is `codex/linux-stabilization`, with base
 `5f575df09b191f2d217f3a31e3275238510058dd` and assessed worktree SHA-256
 `5b5db0292caca59854953c3fac3dbbafd0a31e8f10cd407e184acca772dea728`.
 This report documents the qualification results after freezing the proposal.
-The implementation is proposed on a feature branch for draft review.
+The implementation commit is `775be2d36fd9b7954f14d23e02aae36a6b5ebc33`.
+The branch is pushed and open for [draft pull request review](https://github.com/lgraak/Siliconwatch/pull/17).
+Contribution commits use the established DCO sign-off.
 
 The installed archive digests matched the delivered packages, and each embeds
 frozen source provenance. The final archive SHA-256 values are below.
@@ -203,7 +205,8 @@ Its documentation advisory was addressed with historical notes linking to
 the current recovery design. The branch remains `codex/linux-stabilization`,
 base `5f575df09b191f2d217f3a31e3275238510058dd`. The reviewed patch SHA-256
 is `5b5db0292caca59854953c3fac3dbbafd0a31e8f10cd407e184acca772dea728`.
-Consult the draft pull request for the current commit IDs and CI status.
+The branch is pushed to [draft PR #17](https://github.com/lgraak/Siliconwatch/pull/17).
+The commits use DCO sign-off, consistent with the contribution history.
 
 The installed Arrakis daemon started automatically after physical reboot at
 12:39:11 PST on December 10. PID 1265 stayed enabled and active with zero
