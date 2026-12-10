@@ -1,5 +1,12 @@
 # SiliconWatch native GUI
 
+For native package installations, launch SiliconWatch from the desktop menu.
+The GUI connects to the independent systemd user service and automatically
+retries after temporary disconnection. Closing or quitting the GUI and tray
+leaves acquisition running. See the [installation guide](../packaging/linux/INSTALL.md)
+for service commands and timing overrides. The source-build commands below
+exercise a foreground daemon during development.
+
 Prototype 010 is an experimental, native Linux client for SiliconWatch's existing read-only local API. It displays observations collected by a separately started daemon. Quitting the GUI leaves that daemon running.
 
 The [Prototype 010 report](milestones/010-native-gui.md) records the actual build, desktop, accessibility and hardware checks, including untested environments. This guide describes the controls and data semantics; it is not a claim that every Linux desktop or screen reader has been qualified.
@@ -201,7 +208,7 @@ accepts values shorter than the interval.
 
 Apply Preferences saves the requests in the versioned GUI TOML. Compare
 the saved request with the startup timings reported by the connected daemon instance. A mismatch
-is pending until you restart the daemon with the selectable launch command.
+is pending until you set the installed service’s environment override and restart it. The selectable foreground launch command is for source development.
 When testing a development build, use the path to that build in place of
 `siliconwatch` in the command. Supply any additional daemon launch flags
 your setup requires. An older daemon may omit effective timings.

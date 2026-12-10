@@ -223,3 +223,191 @@ fn permission_denied_is_distinct_when_enforced_for_this_user() {
     assert_eq!(snapshot.sensors[0].status, Status::PermissionDenied);
     assert_eq!(snapshot.sensors[0].value, None);
 }
+
+#[test]
+fn aquacomputer_overloaded_fan_channels_keep_correct_units_and_measurement_identities() {
+    let f = Fixture::new();
+    let channels = [
+        (
+            "highflownext",
+            "fan1_input",
+            1234,
+            123.4,
+            "L/h",
+            "coolant_flow_input_decilitre_per_hour",
+        ),
+        (
+            "highflownext",
+            "fan2_input",
+            9876,
+            98.76,
+            "%",
+            "water_quality_input_centipercent",
+        ),
+        (
+            "highflownext",
+            "fan3_input",
+            334,
+            334.0,
+            "nS/cm",
+            "conductivity_input_nanosiemens_per_cm",
+        ),
+        (
+            "highflownext",
+            "temp1_input",
+            22750,
+            22.75,
+            "°C",
+            "temperature_input_millidegree_celsius",
+        ),
+        (
+            "quadro",
+            "fan1_input",
+            1500,
+            1500.0,
+            "RPM",
+            "fan_speed_input_rpm",
+        ),
+        (
+            "quadro",
+            "fan5_input",
+            100,
+            10.0,
+            "L/h",
+            "coolant_flow_input_decilitre_per_hour",
+        ),
+        (
+            "d5next",
+            "fan1_input",
+            3100,
+            3100.0,
+            "RPM",
+            "fan_speed_input_rpm",
+        ),
+        (
+            "fixture",
+            "fan1_input",
+            2300,
+            2300.0,
+            "RPM",
+            "fan_speed_input_rpm",
+        ),
+        (
+            "highflow",
+            "fan1_input",
+            100,
+            10.0,
+            "L/h",
+            "coolant_flow_input_decilitre_per_hour",
+        ),
+        (
+            "octo",
+            "fan9_input",
+            100,
+            10.0,
+            "L/h",
+            "coolant_flow_input_decilitre_per_hour",
+        ),
+        (
+            "aquaero",
+            "fan5_input",
+            100,
+            10.0,
+            "L/h",
+            "coolant_flow_input_decilitre_per_hour",
+        ),
+        (
+            "aquaero",
+            "fan6_input",
+            100,
+            10.0,
+            "L/h",
+            "coolant_flow_input_decilitre_per_hour",
+        ),
+        (
+            "leakshield",
+            "fan3_input",
+            100,
+            10.0,
+            "L/h",
+            "coolant_flow_input_decilitre_per_hour",
+        ),
+        (
+            "leakshield",
+            "fan1_input",
+            100,
+            100.0,
+            "µbar",
+            "pressure_input_microbar",
+        ),
+        (
+            "leakshield",
+            "fan4_input",
+            100,
+            100.0,
+            "mL",
+            "reservoir_volume_input_millilitre",
+        ),
+        (
+            "leakshield",
+            "fan5_input",
+            100,
+            100.0,
+            "mL",
+            "reservoir_volume_input_millilitre",
+        ),
+    ];
+    for (i, (device, attribute, raw, ..)) in channels.iter().enumerate() {
+        let parent = f.root.parent().unwrap().join(format!("physical-{i}"));
+        let hwmon = parent.join(format!("hwmon{i}"));
+        fs::create_dir_all(&hwmon).unwrap();
+        fs::write(hwmon.join("name"), device).unwrap();
+        fs::write(hwmon.join(attribute), raw.to_string()).unwrap();
+        symlink(&hwmon, f.root.join(format!("hwmon{i}"))).unwrap();
+    }
+    f.write("hwmon0/fan1_label", "Flow [dL/h]");
+    let snapshot = scan(&f.root).unwrap();
+    assert_eq!(snapshot.sensors.len(), channels.len());
+    for (i, (device, attribute, raw, value, unit, measurement)) in channels.into_iter().enumerate()
+    {
+        let sensor = snapshot
+            .sensors
+            .iter()
+            .find(|sensor| sensor.source_path == f.root.join(format!("hwmon{i}/{attribute}")))
+            .unwrap();
+        assert_eq!(sensor.status, Status::Ok);
+        assert_eq!(sensor.raw_value, Some(raw));
+        assert_eq!(sensor.value, Some(value));
+        assert_eq!(sensor.unit, Some(unit));
+        assert_eq!(sensor.identity.evidence.measurement, Some(measurement));
+        if i == 0 {
+            assert_eq!(sensor.label.as_deref(), Some("Flow [dL/h]"));
+        }
+        let candidate = sensor.identity.candidate.as_ref().unwrap();
+        let old_rpm = serde_json::json!([
+            "siliconwatch.hwmon-source",
+            1,
+            device,
+            sensor.identity.evidence.parent.as_ref().unwrap(),
+            attribute,
+            "fan_speed_input_rpm"
+        ])
+        .to_string();
+        if attribute.starts_with("fan") {
+            assert_eq!(candidate == &old_rpm, unit == "RPM");
+        }
+        fs::remove_file(f.root.join(format!("hwmon{i}"))).unwrap();
+        let parent = f.root.parent().unwrap().join(format!("physical-{i}"));
+        let renumbered = parent.join(format!("hwmon{}", i + 20));
+        fs::rename(parent.join(format!("hwmon{i}")), &renumbered).unwrap();
+        symlink(&renumbered, f.root.join(format!("hwmon{}", i + 20))).unwrap();
+    }
+    let renumbered = scan(&f.root).unwrap();
+    let ids = |sensors: Vec<siliconwatch::hwmon::Sensor>| {
+        sensors
+            .into_iter()
+            .map(|sensor| sensor.identity.candidate.unwrap())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(ids(snapshot.sensors), ids(renumbered.sensors));
+}

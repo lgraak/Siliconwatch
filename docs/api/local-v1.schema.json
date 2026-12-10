@@ -212,7 +212,7 @@
         },
         "unit": {
           "$ref": "#/$defs/nullableText",
-          "description": "Canonical unit string or null. Current acquisition conversions use °C, RPM, V, %, B, MHz, W and P-state."
+          "description": "Canonical unit string or null. Current acquisition conversions use °C, RPM, V, %, B, MHz, W, P-state, L/h, nS/cm, µbar and mL."
         },
         "status": {
           "enum": [

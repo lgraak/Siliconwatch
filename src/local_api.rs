@@ -103,11 +103,11 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
-    pub(crate) fn new(runtime_root: &Path) -> io::Result<Self> {
+    pub(crate) fn new(runtime_root: &Path, recover_stale: bool) -> io::Result<Self> {
         let uid = os::current_user()?;
         os::validate_runtime_root(runtime_root, uid)?;
         let instance_id = os::instance_id()?;
-        let (listener, endpoint) = os::Endpoint::bind(runtime_root, uid)?;
+        let (listener, endpoint) = os::Endpoint::bind(runtime_root, uid, recover_stale)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
             listener: Some(listener),

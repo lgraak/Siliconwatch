@@ -438,7 +438,12 @@ impl MemberSelector {
         }
         let prefix = match (self.measurement.as_str(), self.unit.as_str()) {
             ("temperature_input_millidegree_celsius", "°C") => "temp",
-            ("fan_speed_input_rpm", "RPM") => "fan",
+            ("fan_speed_input_rpm", "RPM")
+            | ("coolant_flow_input_decilitre_per_hour", "L/h")
+            | ("water_quality_input_centipercent", "%")
+            | ("conductivity_input_nanosiemens_per_cm", "nS/cm")
+            | ("pressure_input_microbar", "µbar")
+            | ("reservoir_volume_input_millilitre", "mL") => "fan",
             ("voltage_input_millivolt", "V") => "in",
             _ => return Err(invalid("group_overrides.members.measurement/unit")),
         };
@@ -719,6 +724,16 @@ pub fn default_config_path() -> Result<PathChoice> {
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
     )
+}
+
+pub fn service_migration_config_path(manager_environment: Option<&str>) -> Result<PathChoice> {
+    match manager_environment {
+        Some(config) => choose_config_path(
+            Some(OsStr::new(config)),
+            std::env::var_os("HOME").as_deref(),
+        ),
+        None => default_config_path(),
+    }
 }
 fn choose_config_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Result<PathChoice> {
     let mut warnings = Vec::new();

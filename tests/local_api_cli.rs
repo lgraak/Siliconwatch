@@ -335,6 +335,19 @@ fn api_is_opt_in_and_duplicate_flag_is_rejected() {
 }
 
 #[test]
+fn get_info_reports_interior_monitoring_interval_and_distinct_stale_threshold() {
+    let f = Fixture::new();
+    let mut running = f.start(1_234, 4_321);
+    let info = f.method("get_info");
+    assert_eq!(info["ok"], true);
+    assert_eq!(
+        info["result"]["monitoring"],
+        json!({"schema_version": 1, "interval_ms": 1_234, "stale_after_ms": 4_321})
+    );
+    running.stop();
+}
+
+#[test]
 fn same_uid_methods_preserve_complete_fixture_snapshot_and_permissions() {
     let f = Fixture::new();
     f.write("hwmon0/name", "fixture\n");
@@ -866,4 +879,284 @@ fn oversized_encoded_snapshot_is_rejected_whole_and_service_remains_available() 
     }
     assert_eq!(f.method("get_info")["ok"], true);
     running.stop();
+}
+
+fn bind_without_listening(socket: &Path) -> std::os::fd::OwnedFd {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    // SAFETY: create an owned Linux stream socket and bind a pathname without listening.
+    unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        assert!(fd >= 0);
+        let bound = OwnedFd::from_raw_fd(fd);
+        let mut address: libc::sockaddr_un = std::mem::zeroed();
+        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        let bytes = socket.as_os_str().as_bytes();
+        for (target, byte) in address.sun_path.iter_mut().zip(bytes) {
+            *target = *byte as libc::c_char;
+        }
+        let length = std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1;
+        assert_eq!(
+            libc::bind(
+                bound.as_raw_fd(),
+                (&address as *const libc::sockaddr_un).cast(),
+                length as libc::socklen_t
+            ),
+            0
+        );
+        bound
+    }
+}
+
+#[test]
+fn namespaced_binding_helper() {
+    let Some(socket) = std::env::var_os("SW_TEST_NAMESPACED_SOCKET") else {
+        return;
+    };
+    let socket = PathBuf::from(socket);
+    let _binding = bind_without_listening(&socket);
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(socket.parent().unwrap().parent().unwrap().join("ready"), "").unwrap();
+    let mut byte = [0];
+    let _ = io::stdin().read(&mut byte).unwrap();
+}
+
+fn write_matching_owner_record(socket: &Path) {
+    let metadata = fs::symlink_metadata(socket).unwrap();
+    let record = socket.with_file_name("api.owner");
+    fs::write(
+        &record,
+        format!(
+            "siliconwatch-v1 {} {} {} {}\n",
+            metadata.dev(),
+            metadata.ino(),
+            metadata.ctime(),
+            metadata.ctime_nsec()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(record, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[test]
+fn legacy_recovery_preserves_binding_in_another_network_namespace() {
+    let supported = Command::new("unshare")
+        .args(["--user", "--map-root-user", "--net", "true"])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !supported {
+        assert!(
+            std::env::var_os("SILICONWATCH_REQUIRE_CROSS_NAMESPACE_TEST").is_none(),
+            "unprivileged namespaces are required for qualification"
+        );
+        eprintln!("skipping cross-namespace test: unprivileged namespaces unavailable");
+        return;
+    }
+    let f = Fixture::new();
+    let directory = f.runtime.join("siliconwatch");
+    private_dir(&directory);
+    let mut binding = GuardedChild(
+        Command::new("unshare")
+            .args(["--user", "--map-root-user", "--net"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "namespaced_binding_helper"])
+            .env("SW_TEST_NAMESPACED_SOCKET", f.socket())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + DEADLINE;
+    while !f.runtime.join("ready").exists() {
+        assert!(binding.0.try_wait().unwrap().is_none());
+        assert!(
+            Instant::now() < deadline,
+            "namespace binding did not become ready"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    let inode = fs::symlink_metadata(f.socket()).unwrap().ino();
+    let mut command = f.command(true, 1000, 3000);
+    command.arg("--recover-stale-socket");
+    let mut rejected = f.spawn(&mut command, "namespaced-binding");
+    assert_eq!(rejected.child.wait().code(), Some(1));
+    assert_eq!(fs::symlink_metadata(f.socket()).unwrap().ino(), inode);
+    write_matching_owner_record(&f.socket());
+    let mut rejected = f.spawn(&mut command, "namespaced-binding-with-owner");
+    assert_eq!(rejected.child.wait().code(), Some(1));
+    assert_eq!(fs::symlink_metadata(f.socket()).unwrap().ino(), inode);
+    assert!(directory.join("api.owner").is_file());
+    assert!(binding.0.try_wait().unwrap().is_none());
+    drop(binding.0.stdin.take());
+    assert!(binding.wait().success());
+    let mut recovered = f.spawn(&mut command, "namespaced-binding-abandoned");
+    f.snapshot_when(|value| value["latest"]["state"] == "succeeded");
+    recovered.stop();
+}
+
+#[test]
+fn managed_recovery_restores_api_after_interrupted_legacy_cleanup() {
+    let f = Fixture::new();
+    let directory = f.runtime.join("siliconwatch");
+    private_dir(&directory);
+    // The persisted state after an interruption between unlink and rmdir
+    // is also the state after mkdir and before bind.
+    drop(UnixListener::bind(f.socket()).unwrap());
+    fs::remove_file(f.socket()).unwrap();
+    let inode = fs::symlink_metadata(&directory).unwrap().ino();
+    let mut command = f.command(true, 1000, 3000);
+    let mut refused = f.spawn(&mut command, "foreground-empty");
+    assert_eq!(refused.child.wait().code(), Some(1));
+    assert_eq!(fs::symlink_metadata(&directory).unwrap().ino(), inode);
+
+    command.arg("--recover-stale-socket");
+    let mut recovered = f.spawn(&mut command, "interrupted-recovery");
+    f.snapshot_when(|value| value["latest"]["state"] == "succeeded");
+    assert!(directory.join("api.owner").is_file());
+    recovered.stop();
+    assert!(!directory.exists());
+}
+
+#[test]
+fn managed_recovery_preserves_live_datagram_and_hard_linked_abandoned_sockets() {
+    let f = Fixture::new();
+    let directory = f.runtime.join("siliconwatch");
+    private_dir(&directory);
+    let socket = f.socket();
+    let datagram = std::os::unix::net::UnixDatagram::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let inode = fs::symlink_metadata(&socket).unwrap().ino();
+    let mut command = f.command(true, 1000, 3000);
+    command.arg("--recover-stale-socket");
+    let mut rejected = f.spawn(&mut command, "live-datagram");
+    assert_eq!(rejected.child.wait().code(), Some(1));
+    assert_eq!(fs::symlink_metadata(&socket).unwrap().ino(), inode);
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+    drop(datagram);
+
+    let alias = f.runtime.join("alias.sock");
+    fs::hard_link(&socket, &alias).unwrap();
+    let mut rejected = f.spawn(&mut command, "hard-linked-abandoned-socket");
+    assert_eq!(rejected.child.wait().code(), Some(1));
+    assert_eq!(fs::symlink_metadata(&socket).unwrap().ino(), inode);
+    assert_eq!(fs::symlink_metadata(&alias).unwrap().ino(), inode);
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+    write_matching_owner_record(&socket);
+    let mut rejected = f.spawn(&mut command, "hard-linked-socket-with-owner");
+    assert_eq!(rejected.child.wait().code(), Some(1));
+    assert_eq!(fs::symlink_metadata(&socket).unwrap().ino(), inode);
+    assert_eq!(fs::symlink_metadata(&alias).unwrap().ino(), inode);
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+}
+
+#[test]
+fn managed_recovery_restores_api_after_interrupted_managed_cleanup() {
+    let f = Fixture::new();
+    let mut command = f.command(true, 1000, 3000);
+    command.arg("--recover-stale-socket");
+    let mut original = f.spawn(&mut command, "before-managed-cleanup");
+    f.snapshot_when(|value| value["latest"]["state"] == "succeeded");
+    original.child.signal("KILL");
+    original.child.wait();
+
+    // Both managed cleanup paths remove the verified owner record first.
+    let owner = f.runtime.join("siliconwatch/api.owner");
+    fs::remove_file(&owner).unwrap();
+    let mut recovered = f.spawn(&mut command, "interrupted-managed-cleanup");
+    f.snapshot_when(|value| value["latest"]["state"] == "succeeded");
+    assert!(owner.is_file());
+    recovered.stop();
+}
+
+#[test]
+fn managed_recovery_preserves_a_live_listener_and_replaces_an_abandoned_socket() {
+    let f = Fixture::new();
+    let directory = f.runtime.join("siliconwatch");
+    private_dir(&directory);
+    let legacy = UnixListener::bind(f.socket()).unwrap();
+    fs::set_permissions(f.socket(), fs::Permissions::from_mode(0o600)).unwrap();
+    let before = fs::symlink_metadata(f.socket()).unwrap();
+    let mut command = f.command(true, 60_000, 3_000);
+    command.arg("--recover-stale-socket");
+    let mut rejected = f.spawn(&mut command, "legacy-live");
+    assert_eq!(rejected.child.wait().code(), Some(1));
+    assert_eq!(
+        fs::symlink_metadata(f.socket()).unwrap().ino(),
+        before.ino()
+    );
+
+    drop(legacy);
+    fs::write(directory.join("unrelated"), "preserve").unwrap();
+    let mut rejected = f.spawn(&mut command, "foreign-file");
+    assert_eq!(rejected.child.wait().code(), Some(1));
+    assert_eq!(
+        fs::read_to_string(directory.join("unrelated")).unwrap(),
+        "preserve"
+    );
+    fs::remove_file(directory.join("unrelated")).unwrap();
+
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+    let mut recovered = f.spawn(&mut command, "abandoned-legacy-socket");
+    f.snapshot_when(|value| value["latest"]["state"] == "succeeded");
+    assert!(directory.join("api.owner").is_file());
+    recovered.stop();
+    assert!(!directory.exists());
+
+    private_dir(&directory);
+    let bound = bind_without_listening(&f.socket());
+    fs::set_permissions(f.socket(), fs::Permissions::from_mode(0o600)).unwrap();
+    let mut rejected = f.spawn(&mut command, "bound-not-listening");
+    assert_eq!(rejected.child.wait().code(), Some(1));
+    assert!(f.socket().exists());
+    let relocated = f.runtime.join("relocated");
+    fs::rename(&directory, &relocated).unwrap();
+    private_dir(&directory);
+    fs::hard_link(relocated.join("api.sock"), f.socket()).unwrap();
+    fs::remove_file(relocated.join("api.sock")).unwrap();
+    let mut rejected = f.spawn(&mut command, "bound-under-different-name");
+    assert_eq!(rejected.child.wait().code(), Some(1));
+    assert!(f.socket().exists());
+    drop(bound);
+    fs::remove_file(f.socket()).unwrap();
+    fs::remove_dir(&directory).unwrap();
+
+    let mut original = f.spawn(&mut command, "before-crash");
+    f.snapshot_when(|value| value["latest"]["state"] == "succeeded");
+    original.child.signal("KILL");
+    original.child.wait();
+
+    let record = directory.join("api.owner");
+    let complete = fs::read(&record).unwrap();
+    fs::write(&record, "siliconwatch-v1").unwrap();
+    let mut rejected = f.spawn(&mut command, "incomplete-owner-record");
+    assert_eq!(rejected.child.wait().code(), Some(1));
+    assert_eq!(fs::read_to_string(&record).unwrap(), "siliconwatch-v1");
+    assert!(f.socket().exists());
+    fs::write(record, complete).unwrap();
+
+    fs::set_permissions(f.socket(), fs::Permissions::from_mode(0o666)).unwrap();
+    let mut rejected = f.spawn(&mut command, "unexpected-mode");
+    assert_eq!(rejected.child.wait().code(), Some(1));
+    assert_eq!(
+        fs::symlink_metadata(f.socket()).unwrap().mode() & 0o777,
+        0o666
+    );
+    fs::remove_file(f.socket()).unwrap();
+    fs::remove_file(directory.join("api.owner")).unwrap();
+    fs::remove_dir(&directory).unwrap();
+
+    let mut original = f.spawn(&mut command, "before-recoverable-crash");
+    f.snapshot_when(|value| value["latest"]["state"] == "succeeded");
+    original.child.signal("KILL");
+    original.child.wait();
+
+    let mut recovered = f.spawn(&mut command, "recovered");
+    f.snapshot_when(|value| value["latest"]["state"] == "succeeded");
+    let mut duplicate = f.spawn(&mut command, "managed-duplicate");
+    assert_eq!(duplicate.child.wait().code(), Some(1));
+    assert_eq!(f.method("get_info")["ok"], true);
+    recovered.stop();
+    assert!(!directory.exists());
 }

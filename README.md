@@ -8,7 +8,7 @@ SiliconWatch is an experimental Linux hardware monitor built in Rust. It has a n
 
 It reads temperatures, voltages and fan speeds exposed by Linux drivers. It marks unavailable or questionable readings and leaves hardware settings unchanged.
 
-The dense sensor view takes inspiration from HWiNFO64 and offers familiar, detailed monitoring on Linux. A separate foreground daemon collects readings. The GUI reads the daemon's cache through a local read-only API.
+The dense sensor view takes inspiration from HWiNFO64 and offers familiar, detailed monitoring on Linux. A separate systemd user service collects readings for native package installations. The GUI reads the daemon's cache through a local read-only API.
 
 **Public release:** [SiliconWatch Alpha 1 packages and checksums](https://github.com/lgraak/Siliconwatch/releases/tag/v0.1.0-alpha.1). This is experimental, read-only monitoring software.
 
@@ -36,7 +36,7 @@ Current, Minimum, Maximum and Average use distinct valid observations received b
 
 The reusable native Device Details window shows the selected source's available readings, raw and canonical values, identity evidence, diagnostics and observation timing. Unsupported, failed, stale and historical states remain visible.
 
-### CLI and foreground daemon
+### CLI and daemon
 
 CLI and daemon options include one-shot tables or JSON, bounded sampling and cooperative shutdown. An opt-in Unix-socket API provides `get_info` and `get_snapshot` for the current user. Refreshing the GUI does not trigger another hardware scan.
 
@@ -44,7 +44,7 @@ CLI and daemon options include one-shot tables or JSON, bounded sampling and coo
 
 The GUI has a StatusNotifier-compatible tray and versioned TOML settings for appearance and layout. You can review settings before importing or exporting them. Celsius/Fahrenheit preferences change the display only. Raw readings remain intact.
 
-**Minimize to Tray** is off by default. Closing **Sensors** exits the GUI. If you enable the preference, the same session keeps running while a usable tray host is available. **Quit** always exits the GUI and leaves the separately started daemon running.
+**Minimize to Tray** is off by default. Closing **Sensors** exits the GUI. If you enable the preference, the same session keeps running while a usable tray host is available. **Quit** always exits the GUI and leaves the monitoring service running.
 
 <a id="try-the-prototype"></a>
 
@@ -97,15 +97,15 @@ For headless acquisition without an API listener:
 cargo +1.85.0 run --locked --release -p siliconwatch -- daemon --interval-ms 1000 --stale-after-ms 3000
 ```
 
-To connect the GUI, start the daemon **with `--local-api` instead**:
+When developing from source without the installed service, start the foreground daemon **with `--local-api`** to connect the GUI:
 
 ```sh
 cargo +1.85.0 run --locked --release -p siliconwatch -- daemon --interval-ms 1000 --stale-after-ms 3000 --local-api
 ```
 
-The daemon stays in the foreground and writes lifecycle notices to stderr. Ctrl-C or SIGTERM requests cooperative shutdown. Blocked drivers or output can delay completion. No service is installed. See the [daemon lifecycle report](docs/milestones/008-headless-daemon-lifecycle.md).
+The daemon stays in the foreground and writes lifecycle notices to stderr. Ctrl-C or SIGTERM requests cooperative shutdown. Blocked drivers or output can delay completion. A Cargo build alone does not install the service. See the [daemon lifecycle report](docs/milestones/008-headless-daemon-lifecycle.md).
 
-The API listens at `$XDG_RUNTIME_DIR/siliconwatch/api.sock`. The runtime directory must already exist, be private and belong to your non-root user. The daemon checks directory permissions and peer identity. Neither the daemon nor the GUI bypasses permissions, takes over another instance or automatically repairs stale endpoints.
+The API listens at `$XDG_RUNTIME_DIR/siliconwatch/api.sock`. The runtime directory must already exist, be private and belong to your non-root user. The daemon checks directory permissions and peer identity. The systemd unit enables recovery of verified abandoned sockets. A live or unrecognized endpoint is left untouched.
 
 The API exposes only `get_info` and `get_snapshot`. The `get_snapshot` request reads the existing cache without scanning hardware. The API uses a versioned JSON protocol over a local Unix socket. It is not an HTTP service. See the [API contract and client example](docs/api/local-v1.md) and [Prototype 009 report](docs/milestones/009-local-readonly-api.md).
 
@@ -154,7 +154,7 @@ Native `.deb`, `.rpm` and `.pkg.tar.zst` candidates were prepared with Rust 1.85
 
 The Debian GUI requires glibc 2.35. Fedora/Arch builds require 2.43. Tests on these base distributions do not establish package installation on Linux Mint, CachyOS or EndeavourOS.
 
-See the [installation guide](packaging/linux/INSTALL.md) for native packages and the [Alpha 1 package preparation report](docs/milestones/010-multidistro-package-preparation.md) for its dependencies, hashes and desktop qualification limits. After installation, start the foreground daemon as your normal user.
+See the [installation guide](packaging/linux/INSTALL.md) for native packages and the [Alpha 1 package preparation report](docs/milestones/010-multidistro-package-preparation.md) for its dependencies, hashes and desktop qualification limits. The native install workflow enrolls the installing user for login startup. Use the desktop launcher and manage monitoring through the user service. The [optional Conky example](integrations/conky/README.md) also reads the daemon cache.
 
 ## Known limitations
 

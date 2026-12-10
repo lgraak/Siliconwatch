@@ -29,6 +29,7 @@ daemon options:
 --interval-ms M    Required foreground acquisition interval, 100-60000 milliseconds.
 --stale-after-ms M Required positive observation-age budget in milliseconds.
 --local-api        Enable owner-only Linux JSON API in $XDG_RUNTIME_DIR/siliconwatch/api.sock.
+--recover-stale-socket  Allow local API startup to recover an abandoned endpoint.
 
 Daemon runs in the foreground; SIGINT/SIGTERM request cooperative shutdown.
 It writes lifecycle notices to stderr, uses no stdout telemetry, and requires no root.
@@ -133,6 +134,7 @@ fn parse_daemon_args(mut args: impl Iterator<Item = OsString>) -> Result<Command
     let mut stale_after_ms = None;
     let mut root = None;
     let mut local_api = false;
+    let mut recover_stale_socket = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--interval-ms") => {
@@ -153,6 +155,12 @@ fn parse_daemon_args(mut args: impl Iterator<Item = OsString>) -> Result<Command
                 }
                 local_api = true;
             }
+            Some("--recover-stale-socket") => {
+                if recover_stale_socket {
+                    return Err("duplicate --recover-stale-socket".into());
+                }
+                recover_stale_socket = true;
+            }
             Some("--hwmon-root") => {
                 if root.is_some() {
                     return Err("duplicate --hwmon-root".into());
@@ -167,13 +175,17 @@ fn parse_daemon_args(mut args: impl Iterator<Item = OsString>) -> Result<Command
             _ => return Err(format!("unknown option: {}", arg.to_string_lossy())),
         }
     }
+    if recover_stale_socket && !local_api {
+        return Err("--recover-stale-socket requires --local-api".into());
+    }
     Ok(Command::Daemon {
         root: root.unwrap_or_else(|| PathBuf::from("/sys/class/hwmon")),
         options: daemon::Options::new(
             interval_ms.ok_or("daemon requires --interval-ms")?,
             stale_after_ms.ok_or("daemon requires --stale-after-ms")?,
         )?
-        .with_local_api(local_api),
+        .with_local_api(local_api)
+        .with_stale_socket_recovery(recover_stale_socket),
     })
 }
 
@@ -206,6 +218,8 @@ fn table_value(value: Option<f64>, unit: Option<&str>) -> String {
         (Some(value), Some(unit @ ("RPM" | "MHz" | "%"))) => format!("{value:.0} {unit}"),
         (Some(value), Some("B")) => format!("{:.2} MiB", value / 1_048_576.0),
         (Some(value), Some("W")) => format!("{value:.3} W"),
+        (Some(value), Some("L/h")) => format!("{value:.1} L/h"),
+        (Some(value), Some(unit @ ("nS/cm" | "µbar" | "mL"))) => format!("{value:.0} {unit}"),
         (Some(value), Some("P-state")) => format!("P{value:.0}"),
         _ => "—".to_owned(),
     }
@@ -217,9 +231,15 @@ fn write_table(out: &mut impl Write, snapshot: &Snapshot) -> io::Result<()> {
         .iter()
         .map(|sensor| {
             let value = table_value(sensor.value, sensor.unit);
+            let label = sensor.label.as_deref().unwrap_or(&sensor.attribute);
+            let label = if sensor.unit == Some("L/h") {
+                label.strip_suffix(" [dL/h]").unwrap_or(label)
+            } else {
+                label
+            };
             (
                 terminal_text(&sensor.device),
-                terminal_text(sensor.label.as_deref().unwrap_or(&sensor.attribute)),
+                terminal_text(label),
                 value,
                 sensor.status.as_str(),
                 sensor.identity.status.as_str(),
@@ -501,13 +521,17 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn table_formats_gpu_metrics_and_keeps_unavailable_values_empty() {
+    fn table_formats_canonical_units_and_keeps_unavailable_values_empty() {
         for (value, unit, expected) in [
             (7.0, "%", "7 %"),
             (1_572_864.0, "B", "1.50 MiB"),
             (734.0, "MHz", "734 MHz"),
             (32.75, "W", "32.750 W"),
             (3.0, "P-state", "P3"),
+            (102.3, "L/h", "102.3 L/h"),
+            (114.0, "nS/cm", "114 nS/cm"),
+            (-120.0, "µbar", "-120 µbar"),
+            (95.0, "mL", "95 mL"),
         ] {
             assert_eq!(super::table_value(Some(value), Some(unit)), expected);
             assert_eq!(super::table_value(None, Some(unit)), "—");

@@ -5,7 +5,23 @@ use crate::local_api::{
     self,
     wire::{self, ApiError, Budget},
 };
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::sync::TryLockError;
+
+fn notify_ready() -> io::Result<()> {
+    if let Some(socket) = std::env::var_os("NOTIFY_SOCKET") {
+        let address = match socket.as_os_str().as_bytes().strip_prefix(b"@") {
+            Some(name) => SocketAddr::from_abstract_name(name)?,
+            None => SocketAddr::from_pathname(socket)?,
+        };
+        let notify = UnixDatagram::unbound()?;
+        notify.set_nonblocking(true)?;
+        notify.send_to_addr(b"READY=1", &address)?;
+    }
+    Ok(())
+}
 
 fn snapshot(
     reader: &CacheReader,
@@ -101,10 +117,11 @@ pub(super) fn run(root: &Path, options: Options) -> io::Result<()> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|path| !path.is_empty())
         .ok_or_else(|| io::Error::other("--local-api requires XDG_RUNTIME_DIR"))?;
-    let prepared = local_api::Prepared::new(Path::new(&runtime))?.with_monitoring(
-        options.interval.as_millis() as u64,
-        options.stale_after.as_millis() as u64,
-    );
+    let prepared = local_api::Prepared::new(Path::new(&runtime), options.recover_stale_socket)?
+        .with_monitoring(
+            options.interval.as_millis() as u64,
+            options.stale_after.as_millis() as u64,
+        );
     let (owner, reader) =
         snapshot_cache::new(root, options.stale_after).map_err(io::Error::other)?;
     let control = Arc::new(Control::new());
@@ -166,7 +183,13 @@ pub(super) fn run(root: &Path, options: Options) -> io::Result<()> {
                 || {
                     let mut out = io::stderr().lock();
                     writeln!(out, "SiliconWatch daemon running")?;
-                    out.flush()
+                    out.flush()?;
+                    // The listener is bound and its server thread already exists.
+                    notify_ready().map_err(|error| {
+                        io::Error::other(format!(
+                            "could not notify systemd of API readiness: {error}"
+                        ))
+                    })
                 },
             )
         });

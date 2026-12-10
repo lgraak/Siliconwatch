@@ -8,6 +8,7 @@ pub enum Category {
     Temperatures,
     Voltages,
     Fans,
+    Cooling,
     Utilization,
     Memory,
     Clocks,
@@ -22,6 +23,7 @@ impl Category {
             Self::Temperatures => "Temperatures",
             Self::Voltages => "Voltages",
             Self::Fans => "Fans",
+            Self::Cooling => "Cooling",
             Self::Utilization => "Utilization",
             Self::Memory => "Memory",
             Self::Clocks => "Clocks",
@@ -43,6 +45,15 @@ fn measurement(sensor: &Sensor) -> (Category, Option<&'static str>) {
         ) => (Category::Temperatures, Some("°C")),
         (Some("voltage_input_millivolt"), Some("V")) => (Category::Voltages, Some("V")),
         (Some("fan_speed_input_rpm"), Some("RPM")) => (Category::Fans, Some("RPM")),
+        (Some("coolant_flow_input_decilitre_per_hour"), Some("L/h")) => {
+            (Category::Cooling, Some("L/h"))
+        }
+        (Some("water_quality_input_centipercent"), Some("%")) => (Category::Cooling, Some("%")),
+        (Some("conductivity_input_nanosiemens_per_cm"), Some("nS/cm")) => {
+            (Category::Cooling, Some("nS/cm"))
+        }
+        (Some("pressure_input_microbar"), Some("µbar")) => (Category::Cooling, Some("µbar")),
+        (Some("reservoir_volume_input_millilitre"), Some("mL")) => (Category::Cooling, Some("mL")),
         (Some("nvml_fan_percent"), Some("%")) => (Category::Fans, Some("%")),
         (Some("nvml_utilization_percent"), Some("%")) => (Category::Utilization, Some("%")),
         (
@@ -93,6 +104,10 @@ pub fn converted(
         ("°C", _) => (value, "°C"),
         ("V", _) => (value, "V"),
         ("RPM", _) => (value, "RPM"),
+        ("L/h", _) => (value, "L/h"),
+        ("nS/cm", _) => (value, "nS/cm"),
+        ("µbar", _) => (value, "µbar"),
+        ("mL", _) => (value, "mL"),
         ("%", _) => (value, "%"),
         ("B", _) => (value / 1_048_576.0, "MiB"),
         ("MHz", _) => (value, "MHz"),

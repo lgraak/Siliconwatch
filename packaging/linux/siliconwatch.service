@@ -1,0 +1,23 @@
+[Unit]
+Description=SiliconWatch hardware monitoring
+ConditionUser=!root
+StartLimitIntervalSec=120s
+StartLimitBurst=4
+
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=10s
+EnvironmentFile=-%h/.config/siliconwatch/service-migrated.env
+ExecStart=/bin/sh -ec 'exec /usr/bin/siliconwatch daemon --interval-ms "$${SILICONWATCH_INTERVAL_MS-$${SILICONWATCH_MIGRATED_INTERVAL_MS-1000}}" --stale-after-ms "$${SILICONWATCH_STALE_AFTER_MS-$${SILICONWATCH_MIGRATED_STALE_AFTER_MS-3000}}" --local-api --recover-stale-socket'
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

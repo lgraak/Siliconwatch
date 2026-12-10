@@ -16,7 +16,7 @@ assert a.payload.is_dir() and not a.output.exists()
 version = a.version
 if version is None:
     record = json.loads((a.payload / 'usr/share/doc/siliconwatch/SOURCE-PROVENANCE.json').read_text())
-    version = record['version'].replace('-', '~', 1) + '-1'
+    version = record['version'].replace('-', '~', 1) + '-2'
 subprocess.run(['dpkg', '--validate-version', version], check=True)
 control=a.payload/'DEBIAN';control.mkdir()
 size=sum(x.stat().st_size for x in a.payload.rglob('*') if x.is_file())
@@ -28,16 +28,31 @@ Priority: optional
 Architecture: amd64
 Maintainer: {a.maintainer}
 Installed-Size: {(size+1023)//1024}
-Depends: {dependencies}
+Depends: {dependencies}, systemd, util-linux
 Homepage: https://github.com/lgraak/Siliconwatch
 Description: Read-only local hardware sensor monitor with native GUI
- Provides a sensor CLI, manually started foreground daemon, and current-user
- Slint GUI using a local read-only Unix-socket API. No hardware controls,
- service enablement, driver setup, remote access or automatic daemon startup.
+ Provides a sensor CLI, systemd user service, and Slint GUI using a local
+ read-only Unix-socket API.
 ''')
+scripts = {
+    'postinst': '''if [ "$1" = configure ]; then
+    action=install
+    case "${2:-}" in
+        "") ;;
+        0.1.0~alpha.1-1|0.1.0~alpha.2-1) action=legacy-upgrade ;;
+        *) action=upgrade ;;
+    esac
+    /usr/lib/siliconwatch/service-lifecycle "$action" || :
+fi''',
+    'prerm': '''if [ "$1" = remove ]; then
+    /usr/lib/siliconwatch/service-lifecycle remove || :
+fi''',
+}
+for name, body in scripts.items():
+    (control/name).write_text(f'#!/bin/sh\nset -e\n{body}\n')
 files=[f for f in sorted(a.payload.rglob('*')) if f.is_file() and control not in f.parents]
 (control/'md5sums').write_text(''.join(hashlib.md5(f.read_bytes()).hexdigest()+'  '+str(f.relative_to(a.payload))+'\n' for f in files))
-for f in control.iterdir():f.chmod(0o644)
+for f in control.iterdir():f.chmod(0o755 if f.name in scripts else 0o644)
 control.chmod(0o755)
 subprocess.run(['dpkg-deb','--root-owner-group','-Zxz','--build',str(a.payload),str(a.output)],check=True)
 subprocess.run(['dpkg-deb','--info',str(a.output)],check=True)
